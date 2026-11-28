@@ -419,7 +419,31 @@ int exfat_truncate(struct exfat* ef, struct exfat_node* node, uint64_t size,
 	if (c1 < c2)
 		rc = grow_file(ef, node, c1, c2 - c1);
 	else if (c1 > c2)
+	{
+		/* Write the smaller size before cutting the cluster chain. If the
+		   process dies in between, the volume is left with a few clusters
+		   that nothing uses instead of an entry that points past the end of
+		   its chain, which fsck cannot repair. An empty file has no start
+		   cluster, so the entry written first must not keep it either. */
+		const uint64_t old_size = node->size;
+		const uint64_t old_valid_size = node->valid_size;
+		const cluster_t old_start_cluster = node->start_cluster;
+
+		node->size = size;
+		node->valid_size = MIN(node->valid_size, size);
+		if (c2 == 0)
+			node->start_cluster = EXFAT_CLUSTER_FREE;
+		node->is_dirty = true;
+		rc = exfat_flush_node(ef, node);
+		node->start_cluster = old_start_cluster;
+		if (rc != 0)
+		{
+			node->size = old_size;
+			node->valid_size = old_valid_size;
+			return rc;
+		}
 		rc = shrink_file(ef, node, c1, c1 - c2);
+	}
 
 	if (rc != 0)
 		return rc;
